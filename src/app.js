@@ -9,6 +9,7 @@ const btnDownload = document.querySelector('#btn-download');
 let mediaRecorder = null;
 let recordedChunks = [];
 let lastBlobUrl = null;
+let lastMimeType = 'video/webm';
 let compositeRaf = null;
 let isRecording = false;
 let isTargetFound = false;
@@ -22,11 +23,16 @@ function getCameraVideo() {
 
 function applyOverlayBlendMode() {
   const mesh = videoPlane?.getObject3D('mesh');
+  const THREE = window.THREE;
   if (!mesh?.material) return;
-  // Jika video overlay berlatar hitam, 'normal' bisa menutupi label;
-  // gunakan THREE.NormalBlending untuk transparan/alpha, atau AdditiveBlending untuk efek cahaya di atas latar hitam.
+
   mesh.material.transparent = true;
   mesh.material.depthWrite = false;
+  if (THREE) {
+    // Jika video overlay berlatar hitam polos, AdditiveBlending membuat hitam tembus pandang.
+    // Ubah ke NormalBlending jika file memakai alpha channel asli.
+    mesh.material.blending = THREE.AdditiveBlending;
+  }
   mesh.material.needsUpdate = true;
   if (mesh.material.map) {
     mesh.material.map.needsUpdate = true;
@@ -47,7 +53,15 @@ function syncPlaneAspectToVideo() {
 
 animVideo?.addEventListener('loadedmetadata', syncPlaneAspectToVideo);
 animVideo?.addEventListener('playing', applyOverlayBlendMode);
-animVideo?.addEventListener('loadeddata', applyOverlayBlendMode);
+animVideo?.addEventListener('loadeddata', () => {
+  applyOverlayBlendMode();
+  if (isTargetFound && animVideo.readyState >= 2) {
+    videoPlane?.setAttribute('visible', true);
+  }
+});
+animVideo?.addEventListener('error', () => {
+  statusEl.textContent = 'Gagal memuat video overlay — cek path & codec MP4/WebM';
+});
 
 targetEl?.addEventListener('targetFound', async () => {
   isTargetFound = true;
@@ -64,7 +78,7 @@ targetEl?.addEventListener('targetFound', async () => {
     if (animVideo.readyState >= 2) {
       videoPlane?.setAttribute('visible', true);
     }
-    statusEl.textContent = 'Target terdeteksi — video AR aktif';
+    statusEl.textContent = `Target terdeteksi — ${animVideo.videoWidth}x${animVideo.videoHeight}`;
   } catch (err) {
     console.warn('Autoplay diblokir:', err);
     statusEl.textContent = 'Ketuk layar untuk memutar video AR';
@@ -90,7 +104,7 @@ document.body.addEventListener(
         syncPlaneAspectToVideo();
         applyOverlayBlendMode();
         videoPlane?.setAttribute('visible', true);
-        statusEl.textContent = 'Target terdeteksi — video AR aktif';
+        statusEl.textContent = `Target terdeteksi — ${animVideo.videoWidth}x${animVideo.videoHeight}`;
       } catch (_) {}
     }
   },
@@ -118,10 +132,11 @@ function drawCover(ctx, source, sw, sh, dw, dh) {
 
 function pickSupportedMimeType() {
   const candidates = [
+    'video/mp4;codecs=avc1',
+    'video/mp4',
     'video/webm;codecs=vp9',
     'video/webm;codecs=vp8',
     'video/webm',
-    'video/mp4',
   ];
   return (
     candidates.find((type) => window.MediaRecorder && MediaRecorder.isTypeSupported(type)) || ''
@@ -136,7 +151,6 @@ function startRecording() {
     return;
   }
 
-  // Gunakan rasio viewport aktual agar hasil rekaman tidak gepeng/terlalu tinggi
   const rect = sceneEl.getBoundingClientRect();
   const viewW = Math.max(320, Math.round(rect.width || window.innerWidth));
   const viewH = Math.max(320, Math.round(rect.height || window.innerHeight));
@@ -151,6 +165,8 @@ function startRecording() {
   const ctx = compCanvas.getContext('2d');
 
   const drawFrame = () => {
+    if (!isRecording) return;
+
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, width, height);
 
@@ -166,12 +182,13 @@ function startRecording() {
     }
 
     if (glCanvas.width && glCanvas.height) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
       drawCover(ctx, glCanvas, glCanvas.width, glCanvas.height, width, height);
+      ctx.restore();
     }
 
-    if (isRecording) {
-      compositeRaf = requestAnimationFrame(drawFrame);
-    }
+    compositeRaf = requestAnimationFrame(drawFrame);
   };
 
   recordedChunks = [];
@@ -183,6 +200,7 @@ function startRecording() {
 
   const stream = compCanvas.captureStream(30);
   const mimeType = pickSupportedMimeType();
+
   try {
     mediaRecorder = mimeType
       ? new MediaRecorder(stream, { mimeType })
@@ -193,16 +211,26 @@ function startRecording() {
     return;
   }
 
+  lastMimeType = mediaRecorder.mimeType || mimeType || 'video/webm';
+
   mediaRecorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) recordedChunks.push(e.data);
   };
 
   mediaRecorder.onstop = () => {
-    const type = mediaRecorder?.mimeType || mimeType || 'video/webm';
-    const blob = new Blob(recordedChunks, { type });
-    lastBlobUrl = URL.createObjectURL(blob);
-    btnDownload.disabled = false;
-    statusEl.textContent = 'Rekaman selesai — siap diunduh';
+    cancelAnimationFrame(compositeRaf);
+    compositeRaf = null;
+    stream.getTracks().forEach((track) => track.stop());
+
+    const blob = new Blob(recordedChunks, { type: lastMimeType });
+    if (blob.size > 0) {
+      lastBlobUrl = URL.createObjectURL(blob);
+      btnDownload.disabled = false;
+      statusEl.textContent = 'Rekaman selesai — siap diunduh';
+    } else {
+      statusEl.textContent = 'Rekaman kosong — coba ulangi';
+    }
+    btnRecord.disabled = false;
   };
 
   isRecording = true;
@@ -210,17 +238,22 @@ function startRecording() {
   btnRecord.classList.add('recording');
   statusEl.textContent = 'Merekam AR...';
   drawFrame();
-  mediaRecorder.start();
+  mediaRecorder.start(250);
 }
 
 function stopRecording() {
+  if (!isRecording) return;
   isRecording = false;
-  cancelAnimationFrame(compositeRaf);
-  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-    mediaRecorder.stop();
-  }
+  btnRecord.disabled = true;
   btnRecord.textContent = 'Rekam';
   btnRecord.classList.remove('recording');
+
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop();
+  } else {
+    cancelAnimationFrame(compositeRaf);
+    btnRecord.disabled = false;
+  }
 }
 
 btnRecord?.addEventListener('click', () => {
@@ -234,7 +267,7 @@ btnRecord?.addEventListener('click', () => {
 btnDownload?.addEventListener('click', () => {
   if (!lastBlobUrl) return;
   const a = document.createElement('a');
-  const isMp4 = (mediaRecorder?.mimeType || '').includes('mp4');
+  const isMp4 = lastMimeType.includes('mp4');
   a.href = lastBlobUrl;
   a.download = `ar-scan-${Date.now()}.${isMp4 ? 'mp4' : 'webm'}`;
   document.body.appendChild(a);
