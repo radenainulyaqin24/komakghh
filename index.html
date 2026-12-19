@@ -24,8 +24,37 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #000;
+        background: transparent;
         font-family: system-ui, -apple-system, sans-serif;
+      }
+
+      /* Video kamera MindAR */
+      body > video,
+      .mindar-ui-video {
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        object-fit: cover !important;
+        z-index: 1 !important;
+      }
+
+      /* Canvas AR di atas kamera */
+      a-scene,
+      .a-canvas {
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        background: transparent !important;
+        z-index: 5 !important;
+      }
+
+      /* Overlay scanning MindAR */
+      .mindar-ui-overlay,
+      .mindar-ui-loading,
+      .mindar-ui-scanning {
+        z-index: 10 !important;
       }
 
       #hud {
@@ -107,7 +136,7 @@
       vr-mode-ui="enabled: false"
       device-orientation-permission-ui="enabled: false"
     >
-      <a-assets>
+      <a-assets timeout="15000">
         <video
           id="anim-video"
           src="./overlays/anim-loop.mp4"
@@ -135,6 +164,6 @@
       </a-entity>
     </a-scene>
 
-    <script type="module" src="./src/app.js?v=4"></script>
+    <script type="module" src="./src/app.js?v=5"></script>
   </body>
 </html>
